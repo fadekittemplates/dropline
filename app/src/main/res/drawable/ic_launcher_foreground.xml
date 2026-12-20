@@ -1,0 +1,7 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- a drop falling onto a line: "drop it at a set time" -->
+    <path android:fillColor="#F2A541"
+        android:pathData="M54,30 C54,30 40,47 40,56 C40,63.7 46.3,70 54,70 C61.7,70 68,63.7 68,56 C68,47 54,30 54,30 Z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M34,76 h40 v4 h-40 z" />
+</vector>
