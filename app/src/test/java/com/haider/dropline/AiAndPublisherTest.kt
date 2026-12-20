@@ -129,7 +129,7 @@ class PublisherTest {
     @Before
     fun setUp() {
         fake = FakeGraph()
-        media = File.createTempFile("m", ".mp4").apply { writeBytes(ByteArray(10)) }
+        media = File.createTempFile("media", ".mp4").apply { writeBytes(ByteArray(10)) }
     }
 
     @After
