@@ -31,7 +31,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.haider.dropline.data.Account
 import com.haider.dropline.data.JobStatus
+import com.haider.dropline.data.Platform
 import com.haider.dropline.data.PostJob
 import com.haider.dropline.data.Store
 import com.haider.dropline.work.Scheduler
@@ -74,14 +76,14 @@ fun QueueScreen(onNew: () -> Unit) {
             item { Text("Nothing waiting.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         items(upcoming, key = { it.id }) { j ->
-            JobCard(j, accounts.firstOrNull { it.id == j.accountId }?.name ?: "Deleted account",
+            JobCard(j, targetsText(j, accounts),
                 onPostNow = { Scheduler.cancel(ctx, j.id); Scheduler.runNow(ctx, j.id) },
                 onDelete = { toDelete = j })
         }
         if (past.isNotEmpty()) {
             item { Text("History", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 12.dp)) }
             items(past, key = { it.id }) { j ->
-                JobCard(j, accounts.firstOrNull { it.id == j.accountId }?.name ?: "Deleted account",
+                JobCard(j, targetsText(j, accounts),
                     onPostNow = { Scheduler.runNow(ctx, j.id) },
                     onDelete = { toDelete = j })
             }
@@ -111,6 +113,16 @@ fun QueueScreen(onNew: () -> Unit) {
     }
 }
 
+private fun targetsText(j: PostJob, accounts: List<Account>): String =
+    j.platforms.joinToString("  +  ") { p ->
+        val a = accounts.firstOrNull { it.id == j.accountFor(p) }
+        when {
+            a == null -> "${p.label} (removed account)"
+            p == Platform.INSTAGRAM -> "Instagram ${igLabel(a)}"
+            else -> "Facebook ${a.name}"
+        }
+    }
+
 @Composable
 private fun JobCard(job: PostJob, accountName: String, onPostNow: () -> Unit, onDelete: () -> Unit) {
     Card(Modifier.fillMaxWidth()) {
@@ -125,7 +137,7 @@ private fun JobCard(job: PostJob, accountName: String, onPostNow: () -> Unit, on
                     Text(formatTime(job.scheduledAt), style = MaterialTheme.typography.labelLarge)
                 }
                 Text(
-                    "$accountName, ${job.platforms.joinToString(" + ") { it.label }}",
+                    accountName,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

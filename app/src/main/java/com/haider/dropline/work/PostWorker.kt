@@ -13,9 +13,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import com.haider.dropline.R
-import com.haider.dropline.data.Account
 import com.haider.dropline.data.JobStatus
-import com.haider.dropline.data.PlatformResult
 import com.haider.dropline.data.PostJob
 import com.haider.dropline.data.Store
 import com.haider.dropline.net.MetaClient
@@ -37,19 +35,6 @@ class PostWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         val job = Store.job(id) ?: return Result.success()
         if (job.status == JobStatus.DONE) return Result.success()
 
-        val acc = Store.account(job.accountId)
-        if (acc == null) {
-            val failed = job.copy(
-                status = JobStatus.FAILED,
-                results = job.pending().associateWith {
-                    PlatformResult(false, null, "The account for this post was deleted", System.currentTimeMillis())
-                },
-            )
-            Store.upsertJob(failed)
-            Notifier.result(applicationContext, failed, null)
-            return Result.success()
-        }
-
         try {
             setForeground(getForegroundInfo())
         } catch (_: Exception) {
@@ -57,9 +42,13 @@ class PostWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         }
 
         Store.upsertJob(job.copy(status = JobStatus.POSTING))
-        val done = withContext(Dispatchers.IO) { Publisher(MetaClient()).publish(job, acc) }
+        val done = withContext(Dispatchers.IO) {
+            val ig = job.igAccountId?.let { Store.account(it) }?.let { TokenKeeper.fresh(it) }
+            val fb = job.fbAccountId?.let { Store.account(it) }
+            Publisher(MetaClient()).publish(job, ig, fb)
+        }
         Store.upsertJob(done)
-        Notifier.result(applicationContext, done, acc)
+        Notifier.result(applicationContext, done)
         return Result.success()
     }
 }
@@ -93,7 +82,7 @@ object Notifier {
         }
     }
 
-    fun result(ctx: Context, job: PostJob, acc: Account?) {
+    fun result(ctx: Context, job: PostJob) {
         if (Build.VERSION.SDK_INT >= 33 &&
             ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
@@ -105,7 +94,7 @@ object Notifier {
             JobStatus.PARTIAL -> "Posted to $ok, failed on ${bad.joinToString { it.label }}"
             else -> "Post failed"
         }
-        val detail = bad.firstNotNullOfOrNull { job.results[it]?.error } ?: (acc?.name ?: "")
+        val detail = bad.firstNotNullOfOrNull { job.results[it]?.error } ?: job.caption.take(80)
         val n = Notification.Builder(ctx, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_send)
             .setContentTitle(title)

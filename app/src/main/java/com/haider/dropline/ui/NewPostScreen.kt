@@ -53,7 +53,9 @@ fun NewPostScreen(onSaved: () -> Unit, onNeedAccount: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val accounts by Store.accounts.collectAsState()
-    var accountId by rememberSaveable { mutableStateOf<String?>(null) }
+    var igId by rememberSaveable { mutableStateOf<String?>(null) }
+    var fbId by rememberSaveable { mutableStateOf<String?>(null) }
+    var picked by rememberSaveable { mutableStateOf(false) }
     var uri by rememberSaveable { mutableStateOf<Uri?>(null) }
     var type by rememberSaveable { mutableStateOf(MediaType.VIDEO) }
     var caption by rememberSaveable { mutableStateOf("") }
@@ -68,23 +70,33 @@ fun NewPostScreen(onSaved: () -> Unit, onNeedAccount: () -> Unit) {
         }
     }
 
-    val account = accounts.firstOrNull { it.id == accountId } ?: accounts.firstOrNull()
-    if (account == null) {
+    if (accounts.isEmpty()) {
         Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
             Text("Add an account first", style = MaterialTheme.typography.titleLarge)
-            Text("Go to Settings and paste your Facebook Page token. Instagram comes with it.")
+            Text("Go to Settings and add a Facebook Page, an Instagram account, or both.")
             Button(onClick = onNeedAccount, modifier = Modifier.padding(top = 12.dp)) { Text("Open Settings") }
         }
         return
     }
-    val hasIg = account.igUserId.isNotBlank()
+    val igOptions = accounts.filter { it.hasInstagram }
+    val fbOptions = accounts.filter { it.hasFacebook }
+    if (!picked) {
+        // sensible first choice: the first account, on whatever it supports
+        igId = igOptions.firstOrNull()?.id
+        fbId = fbOptions.firstOrNull()?.id
+        picked = true
+    }
+    if (igId != null && igOptions.none { it.id == igId }) igId = null
+    if (fbId != null && fbOptions.none { it.id == fbId }) fbId = null
+    val notesAccount = accounts.firstOrNull { it.id == igId } ?: accounts.firstOrNull { it.id == fbId }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("New post", style = MaterialTheme.typography.headlineSmall)
-        AccountPicker(accounts, account) { accountId = it.id }
+        TargetPicker("Post to Instagram", igOptions, igId, ::igLabel) { igId = it }
+        TargetPicker("Post to Facebook Page", fbOptions, fbId, ::fbLabel) { fbId = it }
 
         Box(
             Modifier.fillMaxWidth().height(300.dp).clip(RoundedCornerShape(14.dp))
@@ -136,7 +148,7 @@ fun NewPostScreen(onSaved: () -> Unit, onNeedAccount: () -> Unit) {
                         val frame = withContext(Dispatchers.IO) { Media.previewJpeg(ctx, u, type) }
                         caption = withContext(Dispatchers.IO) {
                             AiClient().writeCaption(
-                                Store.geminiKey, Store.geminiModel, account.notes, hint, frame, type == MediaType.VIDEO,
+                                Store.geminiKey, Store.geminiModel, notesAccount?.notes.orEmpty(), hint, frame, type == MediaType.VIDEO,
                             )
                         }
                     } catch (e: Exception) {
@@ -149,7 +161,7 @@ fun NewPostScreen(onSaved: () -> Unit, onNeedAccount: () -> Unit) {
             modifier = Modifier.fillMaxWidth(),
         ) { Text(if (caption.isBlank()) "Write caption with AI" else "Rewrite caption with AI") }
 
-        ScheduleSection(schedule, isVideo = type == MediaType.VIDEO, hasInstagram = hasIg)
+        ScheduleSection(schedule, showReelSwitch = type == MediaType.VIDEO && fbId != null)
 
         error?.let { ErrorText(it) }
         busy?.let { BusyRow(it) }
@@ -162,7 +174,7 @@ fun NewPostScreen(onSaved: () -> Unit, onNeedAccount: () -> Unit) {
                 val problem = when {
                     u == null -> "Choose a video or photo first"
                     caption.isBlank() -> "Write a caption (or let the AI write one)"
-                    else -> schedule.problem(hasIg, caption)
+                    else -> schedule.problem(igId, fbId, caption)
                 }
                 if (problem != null || u == null) {
                     error = problem
@@ -174,11 +186,12 @@ fun NewPostScreen(onSaved: () -> Unit, onNeedAccount: () -> Unit) {
                             val file = withContext(Dispatchers.IO) { Media.importToApp(ctx, u, type) }
                             val job = PostJob(
                                 id = UUID.randomUUID().toString(),
-                                accountId = account.id,
+                                igAccountId = igId,
+                                fbAccountId = fbId,
                                 mediaPath = file.absolutePath,
                                 mediaType = type,
                                 caption = caption.trim(),
-                                platforms = schedule.platforms(hasIg),
+                                platforms = platformsFor(igId, fbId),
                                 fbAsReel = schedule.fbAsReel,
                                 scheduledAt = schedule.millis(),
                             )

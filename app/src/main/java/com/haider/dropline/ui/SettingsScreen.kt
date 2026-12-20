@@ -44,7 +44,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.haider.dropline.BuildConfig
 import com.haider.dropline.data.Account
+import com.haider.dropline.data.AccountKind
 import com.haider.dropline.data.Store
 import com.haider.dropline.net.MetaClient
 import com.haider.dropline.work.Scheduler
@@ -77,6 +79,8 @@ fun SettingsScreen() {
     var saved by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Account?>(null) }
     var adding by remember { mutableStateOf(false) }
+    var addingIg by remember { mutableStateOf(false) }
+    val update by AppUpdate.state.collectAsState()
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -87,7 +91,7 @@ fun SettingsScreen() {
         Text("Accounts", style = MaterialTheme.typography.titleMedium)
         if (accounts.isEmpty()) {
             Text(
-                "No accounts yet. Add one with a Facebook Page token; the Instagram account linked to that Page comes with it.",
+                "No accounts yet. Add a Facebook Page (its linked Instagram comes with it), or an Instagram account on its own.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -96,18 +100,25 @@ fun SettingsScreen() {
                 Column(Modifier.padding(12.dp)) {
                     Text(a.name, style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "Facebook Page ${a.pageId}\nInstagram: " + if (a.igUsername.isNotBlank()) "@${a.igUsername}" else "not linked",
+                        if (a.kind == AccountKind.INSTAGRAM_ONLY) "Instagram only: @${a.igUsername}"
+                        else "Facebook Page ${a.pageId}\nInstagram: " + if (a.igUsername.isNotBlank()) "@${a.igUsername}" else "not linked",
                         style = MaterialTheme.typography.bodySmall,
                     )
                     if (a.notes.isNotBlank()) Text("AI notes: ${a.notes}", style = MaterialTheme.typography.bodySmall)
                     Row {
-                        TextButton(onClick = { editing = a }) { Text("Edit") }
+                        TextButton(onClick = {
+                            editing = a
+                            addingIg = a.kind == AccountKind.INSTAGRAM_ONLY
+                        }) { Text("Edit") }
                         TextButton(onClick = { Store.deleteAccount(a.id) }) { Text("Remove") }
                     }
                 }
             }
         }
-        Button(onClick = { adding = true }) { Text("Add account") }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { adding = true }) { Text("Add Facebook Page") }
+            OutlinedButton(onClick = { addingIg = true }) { Text("Add Instagram only") }
+        }
 
         HorizontalDivider()
         Text("Posting on time", style = MaterialTheme.typography.titleMedium)
@@ -136,6 +147,27 @@ fun SettingsScreen() {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+
+        HorizontalDivider()
+        Text("App updates", style = MaterialTheme.typography.titleMedium)
+        Text("You have Dropline ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodyMedium)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(
+                enabled = update !is UpdateState.Checking && update !is UpdateState.Downloading,
+                onClick = { AppUpdate.check(ctx, manual = true) },
+            ) { Text("Check for updates") }
+            Text(
+                when (val u = update) {
+                    is UpdateState.Checking -> "Checking…"
+                    is UpdateState.UpToDate -> "You're up to date"
+                    is UpdateState.Available -> "Version ${u.release.tag.removePrefix("v")} is ready"
+                    is UpdateState.Downloading -> "Downloading ${(u.progress * 100).toInt()}%"
+                    is UpdateState.Failed -> u.message
+                    else -> ""
+                },
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
 
         HorizontalDivider()
         Text("AI", style = MaterialTheme.typography.titleMedium)
@@ -170,7 +202,9 @@ fun SettingsScreen() {
         }
     }
 
-    if (adding || editing != null) {
+    if (addingIg) {
+        InstagramDialog(existing = editing, onDone = { addingIg = false; editing = null })
+    } else if (adding || editing != null) {
         AccountDialog(existing = editing, onDone = { adding = false; editing = null })
     }
 }
@@ -256,6 +290,88 @@ private fun AccountDialog(existing: Account?, onDone: () -> Unit) {
                         )
                     } else {
                         existing!!.copy(name = name.trim(), notes = notes.trim(), token = token.trim())
+                    }
+                    Store.saveAccount(acc)
+                    onDone()
+                },
+            ) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDone) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun InstagramDialog(existing: Account?, onDone: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var token by remember { mutableStateOf(existing?.token ?: "") }
+    var notes by remember { mutableStateOf(existing?.notes ?: "") }
+    var found by remember { mutableStateOf<MetaClient.IgAccountInfo?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDone,
+        title = { Text(if (existing == null) "Add Instagram account" else "Edit Instagram account") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "For a professional Instagram account with no Facebook Page. Paste the token from your Meta app: " +
+                        "Instagram, API setup with Instagram login, Generate token.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(
+                    value = token, onValueChange = { token = it; found = null },
+                    label = { Text("Instagram access token") },
+                    visualTransformation = PasswordVisualTransformation(), singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedButton(
+                    enabled = !busy && token.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            busy = true
+                            error = null
+                            try {
+                                found = withContext(Dispatchers.IO) { MetaClient().lookupInstagram(token.trim()) }
+                            } catch (e: Exception) {
+                                error = e.message ?: "Check failed"
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    },
+                ) { Text(if (busy) "Checking…" else "Check token") }
+                found?.let { Text("Found @${it.username} (${it.accountType.lowercase()})", color = MaterialTheme.colorScheme.primary) }
+                OutlinedTextField(
+                    value = notes, onValueChange = { notes = it },
+                    label = { Text("Notes for the AI (what the account is, tone, link)") },
+                    minLines = 3, modifier = Modifier.fillMaxWidth(),
+                )
+                error?.let { ErrorText(it) }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = found != null || (existing != null && token.trim() == existing.token),
+                onClick = {
+                    val f = found
+                    val acc = if (f != null) {
+                        Account(
+                            id = existing?.id ?: UUID.randomUUID().toString(),
+                            name = "@${f.username}",
+                            pageId = "",
+                            igUserId = f.igUserId,
+                            igUsername = f.username,
+                            token = token.trim(),
+                            notes = notes.trim(),
+                            kind = AccountKind.INSTAGRAM_ONLY,
+                            tokenRefreshedAt = System.currentTimeMillis(),
+                        )
+                    } else {
+                        existing!!.copy(notes = notes.trim())
                     }
                     Store.saveAccount(acc)
                     onDone()

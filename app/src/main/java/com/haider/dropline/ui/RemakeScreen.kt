@@ -36,6 +36,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.haider.dropline.data.AccountKind
 import com.haider.dropline.data.Media
 import com.haider.dropline.data.MediaType
 import com.haider.dropline.data.PostJob
@@ -57,6 +58,9 @@ fun RemakeScreen(onSaved: () -> Unit, onNeedAccount: () -> Unit) {
     val scope = rememberCoroutineScope()
     val accounts by Store.accounts.collectAsState()
     var accountId by rememberSaveable { mutableStateOf<String?>(null) }
+    var igTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var fbTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var targetsFor by rememberSaveable { mutableStateOf<String?>(null) }
     var posts by remember { mutableStateOf<List<MetaClient.IgMedia>>(emptyList()) }
     var selected by remember { mutableStateOf<MetaClient.IgMedia?>(null) }
     var prompt by rememberSaveable { mutableStateOf("") }
@@ -67,14 +71,22 @@ fun RemakeScreen(onSaved: () -> Unit, onNeedAccount: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     val schedule = remember { ScheduleState() }
 
-    val account = accounts.firstOrNull { it.id == accountId } ?: accounts.firstOrNull()
-    if (account == null || account.igUserId.isBlank()) {
+    val igOptions = accounts.filter { it.hasInstagram }
+    val fbOptions = accounts.filter { it.hasFacebook }
+    val account = igOptions.firstOrNull { it.id == accountId } ?: igOptions.firstOrNull()
+    if (account == null) {
         Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
             Text("Needs an Instagram account", style = MaterialTheme.typography.titleLarge)
-            Text("AI remake reads your past Instagram posts. Add an account with Instagram linked in Settings.")
+            Text("AI remake reads your past Instagram posts. Add an Instagram account in Settings.")
             Button(onClick = onNeedAccount, modifier = Modifier.padding(top = 12.dp)) { Text("Open Settings") }
         }
         return
+    }
+
+    if (targetsFor != account.id) {
+        igTarget = account.id
+        fbTarget = if (account.hasFacebook) account.id else null
+        targetsFor = account.id
     }
 
     fun drawImage() {
@@ -103,7 +115,7 @@ fun RemakeScreen(onSaved: () -> Unit, onNeedAccount: () -> Unit) {
             "Pick one of your past posts. AI makes a new picture in the same style, plus a fresh caption.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        AccountPicker(accounts, account) {
+        AccountPicker(igOptions, account) {
             accountId = it.id
             posts = emptyList()
             selected = null
@@ -116,7 +128,7 @@ fun RemakeScreen(onSaved: () -> Unit, onNeedAccount: () -> Unit) {
                     busy = "Loading your posts…"
                     error = null
                     try {
-                        posts = withContext(Dispatchers.IO) { MetaClient().igRecentMedia(account.igUserId, account.token) }
+                        posts = withContext(Dispatchers.IO) { MetaClient().igRecentMedia(account.igUserId, account.token, account.kind == AccountKind.INSTAGRAM_ONLY) }
                         if (posts.isEmpty()) error = "No posts found on @${account.igUsername}"
                     } catch (e: Exception) {
                         error = e.message ?: "Couldn't load posts"
@@ -206,22 +218,25 @@ fun RemakeScreen(onSaved: () -> Unit, onNeedAccount: () -> Unit) {
         }
 
         if (path != null) {
-            ScheduleSection(schedule, isVideo = false, hasInstagram = true)
+            TargetPicker("Post to Instagram", igOptions, igTarget, ::igLabel) { igTarget = it }
+            TargetPicker("Post to Facebook Page", fbOptions, fbTarget, ::fbLabel) { fbTarget = it }
+            ScheduleSection(schedule, showReelSwitch = false)
             Button(
                 enabled = busy == null,
                 modifier = Modifier.fillMaxWidth().height(52.dp),
                 onClick = {
-                    val problem = if (caption.isBlank()) "Write a caption" else schedule.problem(true, caption)
+                    val problem = if (caption.isBlank()) "Write a caption" else schedule.problem(igTarget, fbTarget, caption)
                     if (problem != null) {
                         error = problem
                     } else {
                         val job = PostJob(
                             id = UUID.randomUUID().toString(),
-                            accountId = account.id,
+                            igAccountId = igTarget,
+                            fbAccountId = fbTarget,
                             mediaPath = path,
                             mediaType = MediaType.IMAGE,
                             caption = caption.trim(),
-                            platforms = schedule.platforms(true),
+                            platforms = platformsFor(igTarget, fbTarget),
                             fbAsReel = false,
                             scheduledAt = schedule.millis(),
                             source = "remake",

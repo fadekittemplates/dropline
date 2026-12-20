@@ -32,6 +32,7 @@ class MetaClient(
     graphRoot: String = "https://graph.facebook.com",
     graphVideoRoot: String = "https://graph-video.facebook.com",
     private val ruploadRoot: String = "https://rupload.facebook.com",
+    private val igRoot: String = "https://graph.instagram.com",
     private val pollDelayMs: Long = 5000,
     private val maxPolls: Int = 120,
 ) {
@@ -41,6 +42,7 @@ class MetaClient(
 
     private val graph = "${graphRoot.trimEnd('/')}/$VERSION"
     private val graphVideo = "${graphVideoRoot.trimEnd('/')}/$VERSION"
+    private val igGraph = "${igRoot.trimEnd('/')}/$VERSION"
 
     data class PageInfo(
         val pageId: String,
@@ -167,13 +169,14 @@ class MetaClient(
         return publish(igUserId, id, token)
     }
 
-    fun igRecentMedia(igUserId: String, token: String, limit: Int = 24): List<IgMedia> {
+    fun igRecentMedia(igUserId: String, token: String, instagramLogin: Boolean = false, limit: Int = 24): List<IgMedia> {
         val j = get(
             "/$igUserId/media", token,
             mapOf(
                 "fields" to "id,caption,media_type,media_url,thumbnail_url,permalink,timestamp",
                 "limit" to limit.toString(),
             ),
+            if (instagramLogin) igGraph else graph,
         )
         val arr = j.optJSONArray("data") ?: return emptyList()
         return (0 until arr.length()).map { i ->
@@ -191,6 +194,46 @@ class MetaClient(
         }.filter { it.imageUrl.isNotBlank() }
     }
 
+    // ---------- Instagram without Facebook (Instagram Login token, graph.instagram.com) ----------
+
+    data class IgAccountInfo(val igUserId: String, val username: String, val accountType: String)
+
+    fun lookupInstagram(token: String): IgAccountInfo {
+        val j = get("/me", token, mapOf("fields" to "user_id,username,account_type"), igGraph)
+        val id = j.optString("user_id").ifBlank { j.optString("id") }
+        if (id.isBlank()) throw GraphException("Instagram didn't return an account for this token")
+        return IgAccountInfo(id, j.optString("username"), j.optString("account_type"))
+    }
+
+    /** Long-lived Instagram tokens last 60 days; refreshing gives a fresh 60 days (token must be at least 24h old). */
+    fun refreshInstagramToken(token: String): String {
+        val url = "${igRoot.trimEnd('/')}/refresh_access_token".toHttpUrl().newBuilder()
+            .addQueryParameter("grant_type", "ig_refresh_token")
+            .addQueryParameter("access_token", token)
+            .build()
+        val j = call(Request.Builder().url(url).get().build())
+        return j.optString("access_token").ifBlank { throw GraphException("Instagram didn't return a new token") }
+    }
+
+    /** Instagram Login can't take a direct upload, so media goes in by public URL. */
+    fun igReelFromUrl(igUserId: String, token: String, videoUrl: String, caption: String): String {
+        val c = postForm(
+            "/$igUserId/media", token,
+            mapOf("media_type" to "REELS", "video_url" to videoUrl, "caption" to caption, "share_to_feed" to "true"),
+            igGraph,
+        )
+        val id = c.getString("id")
+        waitReady(id, token, igGraph)
+        return publish(igUserId, id, token, igGraph)
+    }
+
+    fun igImageInstagramLogin(igUserId: String, token: String, imageUrl: String, caption: String): String {
+        val c = postForm("/$igUserId/media", token, mapOf("image_url" to imageUrl, "caption" to caption), igGraph)
+        val id = c.getString("id")
+        waitReady(id, token, igGraph)
+        return publish(igUserId, id, token, igGraph)
+    }
+
     fun download(url: String): ByteArray {
         http.newCall(Request.Builder().url(url).get().build()).execute().use { r ->
             if (!r.isSuccessful) throw GraphException("Couldn't download image (HTTP ${r.code})")
@@ -198,9 +241,9 @@ class MetaClient(
         }
     }
 
-    private fun waitReady(containerId: String, token: String) {
+    private fun waitReady(containerId: String, token: String, base: String = graph) {
         repeat(maxPolls) {
-            val s = get("/$containerId", token, mapOf("fields" to "status_code,status"))
+            val s = get("/$containerId", token, mapOf("fields" to "status_code,status"), base)
             when (s.optString("status_code")) {
                 "FINISHED" -> return
                 "ERROR", "EXPIRED" -> throw GraphException(
@@ -212,8 +255,8 @@ class MetaClient(
         throw GraphException("Instagram took too long to process the media")
     }
 
-    private fun publish(igUserId: String, creationId: String, token: String): String =
-        postForm("/$igUserId/media_publish", token, mapOf("creation_id" to creationId)).getString("id")
+    private fun publish(igUserId: String, creationId: String, token: String, base: String = graph): String =
+        postForm("/$igUserId/media_publish", token, mapOf("creation_id" to creationId), base).getString("id")
 
     // ---------- HTTP helpers ----------
 
@@ -236,18 +279,18 @@ class MetaClient(
         }
     }
 
-    private fun get(path: String, token: String, params: Map<String, String> = emptyMap()): JSONObject {
-        val b = (graph + path).toHttpUrl().newBuilder()
+    private fun get(path: String, token: String, params: Map<String, String> = emptyMap(), base: String = graph): JSONObject {
+        val b = (base + path).toHttpUrl().newBuilder()
         params.forEach { (k, v) -> b.addQueryParameter(k, v) }
         b.addQueryParameter("access_token", token)
         return call(Request.Builder().url(b.build()).get().build())
     }
 
-    private fun postForm(path: String, token: String, params: Map<String, String>): JSONObject {
+    private fun postForm(path: String, token: String, params: Map<String, String>, base: String = graph): JSONObject {
         val fb = FormBody.Builder()
         params.forEach { (k, v) -> fb.add(k, v) }
         fb.add("access_token", token)
-        return call(Request.Builder().url(graph + path).post(fb.build()).build())
+        return call(Request.Builder().url(base + path).post(fb.build()).build())
     }
 
     private fun postMultipart(

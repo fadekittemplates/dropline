@@ -17,8 +17,8 @@ android {
         versionName = "1.0.$build"
     }
 
-    // Sideload signing key. Kept in the (private) repo so every build can update
-    // the app already on the phone. Replace before ever publishing to Play Store.
+    // Signing key comes from the KEYSTORE_B64 GitHub secret (decoded by the workflow),
+    // so the public repo never contains it. Same key every build = updates install over the app.
     signingConfigs {
         create("sideload") {
             storeFile = rootProject.file("keystore/dropline.jks")
@@ -47,6 +47,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     lint {
         abortOnError = false

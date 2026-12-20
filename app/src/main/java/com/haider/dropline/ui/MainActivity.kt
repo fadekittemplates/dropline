@@ -19,6 +19,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -26,6 +27,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import com.haider.dropline.work.TokenKeeper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -67,6 +72,12 @@ private val tabs = listOf(
 @Composable
 fun MainScreen() {
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    val ctx = LocalContext.current
+    LaunchedEffect(Unit) {
+        AppUpdate.check(ctx, manual = false)
+        withContext(Dispatchers.IO) { TokenKeeper.refreshAll() }
+    }
+    UpdateDialog()
     Scaffold(
         bottomBar = {
             NavigationBar {

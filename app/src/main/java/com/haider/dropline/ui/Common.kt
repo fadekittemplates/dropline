@@ -47,47 +47,59 @@ fun formatTime(millis: Long): String =
     LocalDateTime.ofInstant(Instant.ofEpochMilli(millis), ZoneId.systemDefault()).format(timeFmt)
 
 class ScheduleState {
-    var instagram by mutableStateOf(true)
-    var facebook by mutableStateOf(true)
     var fbAsReel by mutableStateOf(true)
     var postNow by mutableStateOf(false)
     var at: LocalDateTime by mutableStateOf(
         LocalDateTime.now().plusHours(1).withMinute(0).withSecond(0).withNano(0),
     )
 
-    fun platforms(hasInstagram: Boolean): Set<Platform> = buildSet {
-        if (instagram && hasInstagram) add(Platform.INSTAGRAM)
-        if (facebook) add(Platform.FACEBOOK)
-    }
-
     fun millis(): Long =
         if (postNow) System.currentTimeMillis() else at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
 
     /** Returns a problem to show, or null if it's fine to save. */
-    fun problem(hasInstagram: Boolean, caption: String): String? = when {
-        platforms(hasInstagram).isEmpty() -> "Pick at least one place to post"
+    fun problem(igId: String?, fbId: String?, caption: String): String? = when {
+        igId == null && fbId == null -> "Pick an Instagram account, a Facebook Page, or both"
         caption.length > 2200 -> "Instagram captions can't be longer than 2,200 characters"
         !postNow && millis() < System.currentTimeMillis() + 30_000 -> "That time has already passed"
         else -> null
     }
 }
 
+fun platformsFor(igId: String?, fbId: String?): Set<Platform> = buildSet {
+    if (igId != null) add(Platform.INSTAGRAM)
+    if (fbId != null) add(Platform.FACEBOOK)
+}
+
+/** "Post to Instagram as: [account | Don't post]" */
 @Composable
-fun ScheduleSection(state: ScheduleState, isVideo: Boolean, hasInstagram: Boolean) {
+fun TargetPicker(label: String, options: List<Account>, selectedId: String?, describe: (Account) -> String, onSelect: (String?) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val sel = options.firstOrNull { it.id == selectedId }
+    Column {
+        Text(label, style = MaterialTheme.typography.titleSmall)
+        Box {
+            OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
+                Text(sel?.let(describe) ?: if (options.isEmpty()) "No accounts added" else "Don't post here", Modifier.weight(1f))
+                Text("Change")
+            }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                DropdownMenuItem(text = { Text("Don't post here") }, onClick = { onSelect(null); open = false })
+                options.forEach { a ->
+                    DropdownMenuItem(text = { Text(describe(a)) }, onClick = { onSelect(a.id); open = false })
+                }
+            }
+        }
+    }
+}
+
+fun igLabel(a: Account) = if (a.igUsername.isNotBlank()) "@${a.igUsername}" else a.name
+fun fbLabel(a: Account) = a.name
+
+@Composable
+fun ScheduleSection(state: ScheduleState, showReelSwitch: Boolean) {
     val ctx = LocalContext.current
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("Where", style = MaterialTheme.typography.titleSmall)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(
-                checked = state.instagram && hasInstagram,
-                onCheckedChange = { state.instagram = it },
-                enabled = hasInstagram,
-            )
-            Text(if (hasInstagram) "Instagram" else "Instagram (not linked)")
-            Checkbox(checked = state.facebook, onCheckedChange = { state.facebook = it })
-            Text("Facebook")
-        }
-        if (isVideo && state.facebook) {
+        if (showReelSwitch) {
             LabeledSwitch("Post on Facebook as a Reel", state.fbAsReel) { state.fbAsReel = it }
         }
         Text("When", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
